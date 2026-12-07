@@ -31,10 +31,13 @@
 - **话术示例**：
   > 「用 `/codex-worker` 派 Codex 修复这批失败用例，不许放宽断言；如果首轮没全过，直接 `resume` 返工，验收通过后再在桌面端打开会话。」
 
-### 场景 C：独立只读 Code Review（防自我确认偏见）
-- **适用**：写完大改动后，让另一套模型挑边界条件、竞态、空值或与需求不符之处。
+### 场景 C：独立只读 / 对抗式 Code Review（结构化 JSON 收据）
+- **适用**：
+  - **常规 `standard` review**：核对改动是否符合蓝图/规格、有无回归与边界遗漏。
+  - **对抗式 `adversarial` review**：假定代码里藏着问题，专门攻击架构假设、异常回滚、权限/输入边界、并发竞态与规格漏洞。
+- **机制**：新开只读会话并启用 `--receipt review`（绑定 `schemas/review-receipt.json`），Codex 返回结构化 `receipt.json`，Antigravity 逐条对照源码核验真伪后再汇报。
 - **话术示例**：
-  > 「用 `/codex-worker` 新开一个 `read-only` 会话，让 Codex 独立 review 当前改动，不要复用刚才写代码的线程。」
+  > 「用 `/codex-worker` 新开一个 `read-only` 会话，按对抗式 review（adversarial）模式审一下当前分支 diff，重点挑权限边界和异常恢复问题，核验后再告诉我真问题。」
 
 ### 场景 D：轻量并行 / 隔离试改（`--worktree` · Tier 1 默认模式）
 - **适用**：同时跑 1–2 个互不干扰的副线，或不想弄脏主工作区。
@@ -56,12 +59,20 @@
 - **话术示例**：
   > 「按这份 spec 走 `/codex-worker` 的 Tier 2 多波次模式：授权你在本地新建 `codex/xxx` 集成分支，按依赖分波并行推进并自动合并提交到该分支，最后做一次独立只读 review 并统一修完，停在本地分支等我验收。」
 
+### 场景 F：长任务运行中纠偏 / 中断（`--backend app-server`）
+- **适用**：耗时较长、容易跑偏的非 worktree 重任务，希望中途不用等整轮结束就能直接 `steer` 纠偏或 `interrupt` 优雅中断。
+- **机制**：通过 `--backend app-server` 走本地 `codex app-server --stdio`（并建立本地原子控制通道 `run_dir/control/`），运行中随时执行 `status`、`steer` 或 `interrupt`；中断会以退出码 `5` 优雅结束并保留线程与日志以便后续 `resume`。
+- **话术示例**：
+  > 「用 `/codex-worker` 的 `app-server` 后端派 Codex 做这个模块重构；如果中途我想改方向，直接帮我 `steer` 纠偏。」
+
 ---
 
 ## 3. 默认配置与自动化机制速查
 
 | 能力项 | 默认行为 | 如何按需开启 / 调整 |
 | :--- | :--- | :--- |
+| **执行后端 (`--backend`)** | `exec`（支持 `--worktree`） | 长任务需要中途纠偏/中断时传 `--backend app-server`（支持 `status`/`steer`/`interrupt`，不含 `--worktree`） |
+| **结构化输出收据** | 默认自由文本 `report.md` | 传 `--receipt review`、`--receipt task` 或 `--output-schema <schema.json>`，自动校验并另存 `receipt.json` |
 | **CLI 路径** | 自动发现（`--codex-bin` → `CODEX_BIN` → `PATH` → `ChatGPT.app` / `Codex.app` 内置 CLI → Homebrew） | 一般无需指定 |
 | **模型与思考深度** | 继承 `~/.codex/config.toml`（桌面端配置） | 临时覆盖：`--model <slug>`、`--effort <level>` |
 | **权限模式 (`--mode`)** | `workspace-write`（仅限工作区写入、免交互审批） | 只读检查用 `read-only`；跨目录/系统级操作需你明确授权后才用 `full-access` |
@@ -69,7 +80,7 @@
 | **桌面端自动打开 (`--open`)** | **脚本内默认关闭**（防抢占写锁） | Antigravity 验收并结束所有 `resume` 返工后再执行 `open "codex://threads/<thread_id>"`；若明确是一次性任务可加 `--open` |
 | **等待机制** | 后台异步运行，完成后自动唤醒，**零轮询** | 默认超时 6 小时（`--timeout 21600`） |
 | **网络防呆** | 启动前做 HTTPS preflight 校验；启动阶段连续 3 次重连失败即自动中止，避免留下空会话 | 极少数场景可用 `--no-preflight` 跳过 |
-| **运行归档** | `~/.gemini/codex-worker-runs/<timestamp>-<job_id>/` | 内含 `prompt.md`、`report.md`、`meta.json`、`events.jsonl`、`stderr.log`、`live.json` |
+| **运行归档** | `~/.gemini/codex-worker-runs/<timestamp>-<job_id>/` | 内含 `prompt.md`、`report.md`、`receipt.json`（若启用 schema）、`meta.json`、`events.jsonl`、`stderr.log`、`live.json` |
 | **汇报风格** | 默认仅汇报改动结果、验收结论与待确认项，隐藏 `thread_id` / `run_dir` / `meta.json` / worktree 路径等底层调度细节 | 如需查看，直接追问或在报错排查时自动展开 |
 
 ---
@@ -104,12 +115,21 @@ python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py watch \
 
 # 3. 演练检查最终解析出的 CLI 路径与完整命令（不实际运行、不建归档目录）
 python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
-  --cwd /abs/project/path --dry-run
+  --cwd /abs/project/path --receipt review --dry-run
+
+# 4. 查看当前运行中/最近一次任务的紧凑状态（不读原始 events.jsonl）
+python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py status
+
+# 5. 向正在运行的 --backend app-server 任务注入中途纠偏或优雅中断
+python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py steer \
+  --message "改用方案 B，不要修改 public API 签名"
+python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py interrupt
 ```
 
 **退出码速查**：
 - `0`：正常完成
 - `1`：Codex 执行失败或超时
-- `2`：参数错误、文件不存在等脚本前置异常
+- `2`：参数错误、文件不存在或控制命令前置异常
 - `3`：网络 preflight 未通过，或启动阶段连续重连失败（快速止损）
 - `4`：`locked_by_desktop` — 目标 `thread_id` 正被桌面端占用写锁
+- `5`：`interrupted` — 正在运行的 `app-server` 轮次已被 `interrupt` 优雅中断（会话与日志已保留，可继续 `resume`）

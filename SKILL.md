@@ -2,8 +2,8 @@
 name: codex-worker
 description: >-
   Delegate to local Codex CLI for heavy coding or migrations, test-guarded
-  fix loops, independent read-only code review, or parallel --worktree
-  tracks.
+  fix loops, independent or adversarial read-only review, or parallel
+  --worktree tracks.
 ---
 
 # Codex Worker
@@ -16,8 +16,10 @@ Keep codebase exploration, architectural design, and small or ambiguous edits in
 
 - **Blueprint-ready heavy coding or migrations**: large mechanical refactors or multi-file implementations once target files and interfaces are locked.
 - **Test-guarded fix loops**: driving a failing test suite to green while keeping assertions intact.
-- **Fresh read-only review**: a second-model pass over diffs or files for edge cases, races, error handling, or spec drift.
+- **Fresh read-only or adversarial review**: a second-model pass checking correctness/spec drift (standard) or actively trying to break assumptions, failure modes, and boundaries (adversarial).
 - **Parallel `--worktree` tracks**: isolated side tasks running while Antigravity works elsewhere.
+
+**Review branch**: For `read-only` or adversarial reviews, read [`references/review.md`](references/review.md) **before** writing the prompt — it defines standard vs adversarial modes, `--receipt review` structured JSON output, and the finding-verification bar.
 
 **Worktree & multi-wave branch**: Whenever a task uses `--worktree` or multi-wave dependent subtasks, read [`references/worktree.md`](references/worktree.md) **before** writing prompts or dispatching Wave 1 — it governs `HEAD`-fork constraints, worktree prompt requirements, `resume` paths, Tier 1 patch merges, and Tier 2 DAG integration branches.
 
@@ -36,7 +38,7 @@ Inspect the relevant codebase directly in Antigravity and settle a **blueprint**
 
 **Done when** the blueprint names:
 - *Coding / fixes*: exact target files, interfaces/signatures, edge cases, constraints, and exact verification commands.
-- *Read-only review*: exact diff or files in scope, spec or invariants to check against, and review focus areas.
+- *Read-only / adversarial review*: exact diff or files in scope, spec or invariants to check against, review mode, and focus areas.
 
 ### 2. Write the prompt file
 
@@ -61,11 +63,12 @@ python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py resume \
   --prompt-file /abs/path/to/followup_prompt.md
 ```
 
-Flag policy (run `codex_run.py <start|resume|watch> --help` for the full list):
+Flag policy (run `codex_run.py <start|resume|watch|status|steer|interrupt> --help` for full flags):
 - Leave `--model` and `--effort` unset to inherit `~/.codex/config.toml` unless overriding.
 - Default `--mode` is `workspace-write`; pass `--mode read-only` for review; pass `--mode full-access` **only** when out-of-workspace access is explicitly approved by the user.
-- Pass `--skip-git-repo-check` for non-Git directories.
-- Pass `--watch-terminal` only when the user asks for a live Terminal window.
+- Pass `--receipt review` (reviews) or `--receipt task` / `--output-schema <file>` when compact structured JSON output (`receipt.json`) improves verification.
+- Pass `--backend app-server` on long or drift-prone non-worktree runs where mid-turn `status` / `steer` / `interrupt` control is useful (default `exec`, required for `--worktree`).
+- Pass `--skip-git-repo-check` for non-Git directories; pass `--watch-terminal` only when the user asks for a live Terminal window.
 - Leave `--open` unset during loops so the desktop app cannot take the `active writer` lock before verification completes (pass `--open` only for guaranteed one-shot runs).
 
 Set `WaitMsBeforeAsync: 500` for any non-trivial run, keep the dispatch acknowledgment (and any parallel intermediate wakeups) to one sentence, and **stop calling tools** to wait passively for the automatic completion notification (no polling timers; inspect `events.jsonl` only when diagnosing a failure).
@@ -74,17 +77,18 @@ Set `WaitMsBeforeAsync: 500` for any non-trivial run, keep the dispatch acknowle
 
 ### 4. Verify exhaustively, hand off & report
 
-Treat Codex's `report.md` as a claim, not proof:
+Treat Codex's `report.md` and `receipt.json` as claims, not proof:
 
 1. *Coding / fixes*: inspect the full `git diff` (or every changed file in non-Git directories) against every requirement in the **blueprint**, and run the verification commands directly with assertions intact.
-   *Read-only review*: verify every reported finding against the actual code before surfacing it.
+   *Read-only / adversarial review*: verify every finding in `receipt.json` against the actual source files before surfacing it.
 2. If gaps remain, stay in the **tight loop** via `resume` with targeted corrections (or distill current state and `start` fresh after 2–3 stalled rounds).
 3. Once verified, execute `open "codex://threads/<thread_id>"` so the finished thread opens in ChatGPT/Codex desktop (unless the user opted out), and discard the `task -> thread_id` mapping.
 4. Send an **outcome-only reply** in the user's language covering: what changed (or verified findings), key files, independent verification results, and any next decision needed from the user. Keep orchestration metadata (run/prompt/worktree paths, `thread_id`, `open_cmd`, exit codes, timings) internal unless debugging an error/conflict or explicitly asked.
 
 **Done when** every blueprint requirement is verified against actual files/tests, the thread is handed off to desktop (unless opted out), and the outcome-only reply is sent.
 
-## Desktop & Recovery
+## Live Control & Recovery
 
+- **Mid-turn `status` / `steer` / `interrupt`** (`--backend app-server` only): when the user asks to check progress, redirect a running turn, or stop early, run `codex_run.py status`, `codex_run.py steer --message "..."` (or `--message-file`), or `codex_run.py interrupt` (do not poll on a timer; an interrupted turn exits with code `5` while preserving the thread and logs for `resume`).
 - **`locked_by_desktop` (exit code `4`)**: ChatGPT/Codex desktop holds the thread's `active writer` lock. Pause and ask the user to switch away from or close that thread in the desktop app, then retry `resume` on the same `thread_id`.
 - **Live sidebar from turn 1 (opt-in)**: Have the user create a thread in the desktop app, switch away from it, and supply its `thread_id` UUID to drive via `resume --thread-id <UUID>`.
