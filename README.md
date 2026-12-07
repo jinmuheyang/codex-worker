@@ -33,6 +33,7 @@ python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start --cwd /t
 
 ## Repository Structure
 
-- [SKILL.md](./SKILL.md) — Skill definition, orchestration rules, session isolation, and Tier 1 / Tier 2 worktree workflows
+- [SKILL.md](./SKILL.md) — Core skill definition, dispatch gate, thread isolation, and zero-polling workflow
+- [references/worktree.md](./references/worktree.md) — Progressive-disclosure reference for `--worktree` guardrails and Tier 1 / Tier 2 multi-wave DAG orchestration
 - [GUIDE.md](./GUIDE.md) — Practical usage guide (scenarios, defaults, pitfalls, and terminal quick reference in Chinese)
 - [scripts/codex_run.py](./scripts/codex_run.py) — Zero-polling Python wrapper around `codex exec`, `codex exec resume`, and `watch`
