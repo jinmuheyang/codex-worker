@@ -31,9 +31,11 @@
         "required": [
           "id",
           "severity",
+          "confidence",
           "category",
           "file",
           "line",
+          "end_line",
           "title",
           "evidence",
           "impact",
@@ -47,6 +49,10 @@
             "type": "string",
             "enum": ["critical", "high", "medium", "low"]
           },
+          "confidence": {
+            "type": "string",
+            "enum": ["high", "medium", "low"]
+          },
           "category": {
             "type": "string"
           },
@@ -54,6 +60,9 @@
             "type": "string"
           },
           "line": {
+            "type": ["integer", "null"]
+          },
+          "end_line": {
             "type": ["integer", "null"]
           },
           "title": {

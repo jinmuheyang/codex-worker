@@ -28,6 +28,7 @@ Keep codebase exploration, architectural design, and small or ambiguous edits in
 **One task per thread.** Track `task -> thread_id` per active task and discard the mapping once verified and closed.
 
 - **`resume` (`tight loop`)**: Use only for targeted follow-ups on the **same** task (1–3 rounds max).
+- **`fork` (`branch thread`)**: Branch an existing thread into a new thread (both `exec` and `app-server`) to test an alternative approach or fork into `--worktree` without mutating the source thread or re-reading the codebase from scratch.
 - **`start` (`fresh thread`)**: Start fresh for every new feature/bug, every independent `read-only` review (isolating it from the coding thread's confirmation bias), and any `tight loop` that stalls or drifts after 2–3 rounds (distill current state into a crisp new **blueprint** first).
 
 ## Workflow
@@ -37,58 +38,63 @@ Keep codebase exploration, architectural design, and small or ambiguous edits in
 Inspect the relevant codebase directly in Antigravity and settle a **blueprint** before writing any prompt.
 
 **Done when** the blueprint names:
-- *Coding / fixes*: exact target files, interfaces/signatures, edge cases, constraints, and exact verification commands.
+- *Coding / fixes*: exact target files, interfaces/signatures, edge cases, constraints, exact verification commands, and (for non-worktree `workspace-write`) a `git status --short` check confirming no overlapping uncommitted user edits (if target files are dirty, confirm with the user or isolate via `--worktree`).
 - *Read-only / adversarial review*: exact diff or files in scope, spec or invariants to check against, review mode, and focus areas.
 
 ### 2. Write the prompt file
 
-Write the task prompt to `<Artifact Directory Path>/scratch/<task>_prompt.md` using **sparse pointers** (exact file paths, line ranges, shared spec notes, commit SHAs) so Codex reads source files directly instead of consuming duplicated context.
+Write the task prompt to `<Artifact Directory Path>/scratch/<task>_prompt.md` using **sparse pointers** (exact file paths, line ranges, shared spec notes, commit SHAs) so Codex reads source files directly instead of consuming duplicated context. Attach screenshots, mockups, or diagrams via repeatable `--image <file>` when visual context matters.
 
 **Done when** the prompt file is self-contained and carries the full **blueprint** via sparse pointers.
 
 ### 3. Dispatch asynchronously
 
-Run [codex_run.py](./scripts/codex_run.py) (`~/.gemini/config/skills/codex-worker/scripts/codex_run.py`) via `run_command` with `BypassSandbox: true` (required for OpenAI API access and `~/.codex` auth; obtain user confirmation first). Always pass `--cwd <project_root>` so Codex loads the project's `AGENTS.md`, `README.md`, and config.
+Run [codex_run.py](./scripts/codex_run.py) (`~/.gemini/config/skills/codex-worker/scripts/codex_run.py`) directly (executable `+x`) via `run_command` with `BypassSandbox: true` (required for OpenAI API access and `~/.codex` auth; obtain user confirmation first). Always pass `--cwd <project_root>` so Codex loads the project's `AGENTS.md`, `README.md`, and config.
 
 ```bash
 # Start a fresh thread
-python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
+~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
   --cwd /abs/project/path \
   --prompt-file /abs/path/to/prompt.md
 
 # Resume a tight loop
-python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py resume \
+~/.gemini/config/skills/codex-worker/scripts/codex_run.py resume \
   --cwd /abs/project/path \
   --thread-id <UUID> \
   --prompt-file /abs/path/to/followup_prompt.md
+
+# Fork an existing thread into a new branch
+~/.gemini/config/skills/codex-worker/scripts/codex_run.py fork \
+  --cwd /abs/project/path \
+  --thread-id <UUID> \
+  --prompt-file /abs/path/to/branch_prompt.md
 ```
 
-Flag policy (run `codex_run.py <start|resume|watch|status|steer|interrupt> --help` for full flags):
-- Leave `--model` and `--effort` unset to inherit `~/.codex/config.toml` unless overriding.
+Flag policy (run `codex_run.py <start|resume|fork|watch|status|steer|interrupt|runs|prune> --help` for full flags):
+- Leave `--model`, `--effort`, and `--profile` unset to inherit `~/.codex/config.toml` unless overriding; pass repeatable `-c key=value` for targeted config overrides.
 - Default `--mode` is `workspace-write`; pass `--mode read-only` for review; pass `--mode full-access` **only** when out-of-workspace access is explicitly approved by the user.
-- Pass `--receipt review` (reviews) or `--receipt task` / `--output-schema <file>` when compact structured JSON output (`receipt.json`) improves verification.
+- Pass `--receipt review` (reviews) or `--receipt task` / `--output-schema <file>` for schema-validated structured JSON output (`receipt.json`, `receipt_valid=true`).
+- Pass repeatable `--image <file>` to attach local screenshots, mockups, or diagrams (works on `exec`, `app-server`, and `steer`).
 - Pass `--backend app-server` on long or drift-prone non-worktree runs where mid-turn `status` / `steer` / `interrupt` control is useful (default `exec`, required for `--worktree`).
 - Pass `--skip-git-repo-check` for non-Git directories; pass `--watch-terminal` only when the user asks for a live Terminal window.
-- Leave `--open` unset during loops so the desktop app cannot take the `active writer` lock before verification completes (pass `--open` only for guaranteed one-shot runs).
 
-Set `WaitMsBeforeAsync: 500` for any non-trivial run, keep the dispatch acknowledgment (and any parallel intermediate wakeups) to one sentence, and **stop calling tools** to wait passively for the automatic completion notification (no polling timers; inspect `events.jsonl` only when diagnosing a failure).
+Set `WaitMsBeforeAsync: 500` and a reasonable `NotificationTimeoutSeconds` (e.g., `600`–`900` for typical runs; higher for large migrations) so stalled runs trigger a wakeup without polling. Keep the dispatch acknowledgment (and any parallel intermediate wakeups) to one sentence, and **stop calling tools** to wait passively for the automatic completion notification (inspect `events.jsonl` only when diagnosing a failure).
 
-**Done when** the background run is launched with `WaitMsBeforeAsync: 500` and the turn ends cleanly.
+**Done when** the background run is launched with `WaitMsBeforeAsync: 500` and `NotificationTimeoutSeconds` set, and the turn ends cleanly.
 
-### 4. Verify exhaustively, hand off & report
+### 4. Verify exhaustively & report
 
-Treat Codex's `report.md` and `receipt.json` as claims, not proof:
+Treat Codex's `report.md` and `receipt.json` as claims, not proof (when `--receipt` / `--output-schema` is used, confirm `receipt_valid=true`; if false, inspect `receipt_errors` and `report.md`):
 
 1. *Coding / fixes*: inspect the full `git diff` (or every changed file in non-Git directories) against every requirement in the **blueprint**, and run the verification commands directly with assertions intact.
    *Read-only / adversarial review*: verify every finding in `receipt.json` against the actual source files before surfacing it.
 2. If gaps remain, stay in the **tight loop** via `resume` with targeted corrections (or distill current state and `start` fresh after 2–3 stalled rounds).
-3. Once verified, execute `open "codex://threads/<thread_id>"` so the finished thread opens in ChatGPT/Codex desktop (unless the user opted out), and discard the `task -> thread_id` mapping.
-4. Send an **outcome-only reply** in the user's language covering: what changed (or verified findings), key files, independent verification results, and any next decision needed from the user. Keep orchestration metadata (run/prompt/worktree paths, `thread_id`, `open_cmd`, exit codes, timings) internal unless debugging an error/conflict or explicitly asked.
+3. Once verified, discard the `task -> thread_id` mapping and send an **outcome-only reply** in the user's language covering: what changed (or verified findings), key files, independent verification results, and any next decision needed from the user. Keep orchestration metadata (run/prompt/worktree paths, `thread_id`, exit codes, timings) internal unless debugging an error/conflict or explicitly asked.
 
-**Done when** every blueprint requirement is verified against actual files/tests, the thread is handed off to desktop (unless opted out), and the outcome-only reply is sent.
+**Done when** every blueprint requirement is verified against actual files/tests, the `task -> thread_id` mapping is discarded, and the outcome-only reply is sent.
 
 ## Live Control & Recovery
 
-- **Mid-turn `status` / `steer` / `interrupt`** (`--backend app-server` only): when the user asks to check progress, redirect a running turn, or stop early, run `codex_run.py status`, `codex_run.py steer --message "..."` (or `--message-file`), or `codex_run.py interrupt` (do not poll on a timer; an interrupted turn exits with code `5` while preserving the thread and logs for `resume`).
+- **Mid-turn `status` / `steer` / `interrupt`** (`--backend app-server` only): when the user asks to check progress, redirect a running turn, or stop early, run `codex_run.py status`, `codex_run.py steer --message "..."` (supports `--message-file` and repeatable `--image`), or `codex_run.py interrupt` (do not poll on a timer; an interrupted turn exits with code `5` while preserving the thread and logs for `resume`).
+- **Multi-run inspection & cleanup**: run `codex_run.py runs` (or `runs --active` / `--json`) to list concurrent or recent workers and their `run_dir` / `worktree_path`, and `codex_run.py prune --days 14 --keep 20` (supports `--dry-run`) to clean old finished archives while leaving active runs untouched.
 - **`locked_by_desktop` (exit code `4`)**: ChatGPT/Codex desktop holds the thread's `active writer` lock. Pause and ask the user to switch away from or close that thread in the desktop app, then retry `resume` on the same `thread_id`.
-- **Live sidebar from turn 1 (opt-in)**: Have the user create a thread in the desktop app, switch away from it, and supply its `thread_id` UUID to drive via `resume --thread-id <UUID>`.

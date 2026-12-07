@@ -15,23 +15,23 @@ Pick the mode that matches the risk level of the change:
    - Exact scope (e.g., `git diff <base>...HEAD`, commit SHA, or explicit file list).
    - Spec, blueprint, or invariants to check against.
    - Chosen mode (`standard` or `adversarial`) and any user-specified focus areas.
-   - Instruction to ground every finding in an exact `file`, `line`, and concrete trigger/impact (report an empty `findings` array rather than inventing low-value nitpicks).
+   - Instruction to ground every finding in an exact `file`, `line` (plus optional `end_line` for spans), `confidence` (`high` / `medium` / `low`), and concrete trigger/impact (report an empty `findings` array rather than inventing low-value nitpicks).
 2. Dispatch with structured JSON receipt enforcement:
    ```bash
-   python3 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
+   ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
      --cwd /abs/project/path \
      --mode read-only \
      --receipt review \
      --prompt-file /abs/path/to/review_prompt.md
    ```
-   (`--receipt review` binds `schemas/review-receipt.json` and saves validated output to `receipt.json`.)
+   (`--receipt review` binds `schemas/review-receipt.json`, validates the output against the schema, and saves valid JSON to `receipt.json`.)
 
 ## Exhaustive Finding Verification (Antigravity)
 
-Treat every entry in `receipt.json` (`findings[]`) as a hypothesis, not proof:
+Treat every entry in `receipt.json` (`findings[]`) as a hypothesis, not proof (confirm `receipt_valid=true` first; if false, inspect `receipt_errors` and `report.md`):
 
-1. Open the cited `file` and surrounding context for **every** finding and confirm whether the defect actually exists in the current code.
+1. Open the cited `file` and surrounding context for **every** finding (triaging `critical` → `low` and `high` → `low` confidence) and confirm whether the defect actually exists in the current code.
 2. Drop false positives or misread lines silently from the user's actionable list (note briefly if all candidate findings turned out to be false positives).
 3. Present verified findings ordered by severity (`critical` → `low`), with concrete file/line references, verified impact, and recommended fix, plus any real `residual_risks`.
 
-**Done when** every finding in `receipt.json` has been checked against the source files, false positives are filtered out, the thread is handed off to desktop (unless opted out), and the outcome-only review summary is delivered.
+**Done when** every finding in `receipt.json` has been checked against the source files, false positives are filtered out, and the outcome-only review summary is delivered.

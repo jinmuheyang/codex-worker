@@ -7,19 +7,19 @@ Reference for `--worktree` tasks and multi-wave dependent subtasks. All Git insp
 Every `--worktree` run obeys four rules:
 
 1. **Forks from `HEAD`**: `codex exec --worktree` creates a persistent worktree (e.g., `~/.codex/worktrees/<id>/<repo>`) from Git `HEAD` — uncommitted working-tree edits in the main repo are invisible to it.
-2. **Require status reporting in the prompt**: Instruct Codex to end its report with its actual `pwd`, base `HEAD`/branch, and `git status --short`, and to leave changes uncommitted unless explicitly authorized.
+2. **Track worktree path & leave changes uncommitted**: `codex_run.py` auto-captures `worktree_path` and `base_head` in `meta.json` and stdout by diffing `git worktree list` around the run; pair with `--receipt task` (or instruct Codex to report `pwd`, base `HEAD`, and `git status --short`) and leave changes uncommitted unless explicitly authorized.
 3. **Resume by path, not `--worktree`**: To continue inside an existing worktree, pass `--cwd <existing_worktree_path>` **without** `--worktree` (passing `--worktree` spawns a second worktree).
 4. **Inspect before merge, clean up via Git**:
    - Inspect `git -C <worktree_path> status --short` and `git -C <worktree_path> diff`, plus main-repo `git status` for conflicting edits; preserve unrelated uncommitted user changes.
    - Keep worktrees on disk until merge and verification pass (or the user explicitly confirms discarding them).
-   - Remove worktrees only with `git -C <main_repo> worktree remove [--force] <worktree_path>` followed by `git -C <main_repo> worktree prune` (not `rm -rf`), or via the Codex desktop UI.
+   - Remove worktrees only with `git -C <main_repo> worktree remove [--force] <worktree_path>` followed by `git -C <main_repo> worktree prune` (not `rm -rf`).
 
 ## Tier 1: Single-Wave Patch (Default)
 
 Use for 1–2 independent or exploratory tracks where changes should stay uncommitted (no extra branches or commits).
 
 1. **Dispatch & verify**: Run each track with `--worktree`, then inspect every worktree diff and test output directly against its **blueprint**.
-2. **Report & get approval**: Present the verified summary and ask for confirmation before applying changes to the main workspace (for simple cases, note that the user can also apply changes directly in the Codex desktop UI).
+2. **Report & get approval**: Present the verified summary and ask for confirmation before applying changes to the main workspace.
 3. **Clean patch apply**: After approval, pre-check tracked diffs (`git -C <worktree_path> diff`) with `git apply --check`, apply via `git apply --3way` in the main repo, copy only in-scope untracked files (excluding build/cache artifacts), and re-run verification checks in the main workspace.
 4. **Cleanup**: Remove the worktree with `git worktree remove` + `git worktree prune` only after main-workspace verification passes.
 
