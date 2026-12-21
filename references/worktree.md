@@ -6,11 +6,12 @@ Reference for `--worktree` tasks and multi-wave dependent subtasks. All Git insp
 
 Every `--worktree` run obeys four rules:
 
-1. **Forks from `HEAD`**: `codex exec --worktree` creates a persistent worktree (e.g., `~/.codex/worktrees/<id>/<repo>`) from Git `HEAD` — uncommitted working-tree edits in the main repo are invisible to it.
-2. **Track worktree path & leave changes uncommitted**: `codex_run.py` auto-captures `worktree_path` and `base_head` in `meta.json` and stdout by diffing `git worktree list` around the run; pair with `--receipt task` (or instruct Codex to report `pwd`, base `HEAD`, and `git status --short`) and leave changes uncommitted unless explicitly authorized.
-3. **Resume by path, not `--worktree`**: To continue inside an existing worktree, pass `--cwd <existing_worktree_path>` **without** `--worktree` (passing `--worktree` spawns a second worktree).
-4. **Inspect before merge, clean up via Git**:
-   - Inspect `git -C <worktree_path> status --short` and `git -C <worktree_path> diff`, plus main-repo `git status` for conflicting edits; preserve unrelated uncommitted user changes.
+1. **Wrapper-managed fork from `HEAD`**: `codex_run.py --worktree` creates a deterministic detached Git worktree (`~/.gemini/codex-worker-worktrees/<run_name>/<repo>`, configurable via `--worktrees-root`) from Git `HEAD` before launching Codex — works on **both** `exec` and `app-server` backends for `start` and `fork` (preserving subdirectories inside monorepos), with zero path collision under concurrent dispatch. Uncommitted working-tree edits in the main repo remain invisible to it.
+2. **Deterministic tracking & diff summary**: `codex_run.py` records `worktree_path`, `worktree_repo_root`, `base_head`, `worktree_head`, and `diff_summary` (`=== GIT DIFF SUMMARY ===`) automatically in `meta.json` and stdout (and auto-cleans empty unused worktrees on immediate startup failures like `network_error` or `locked_by_desktop`); pair with `--receipt task` and leave changes uncommitted unless explicitly authorized.
+3. **Resume by path, not `--worktree`**: `codex_run.py` rejects `resume --worktree` upfront. To continue inside an existing worktree, pass `--cwd <existing_worktree_path>` **without** `--worktree`.
+4. **Inspect before merge, audit & clean up via Git**:
+   - Review `=== GIT DIFF SUMMARY ===`, `git -C <worktree_path> status --short`, and `git -C <worktree_path> diff`, plus main-repo `git status` for conflicting edits; preserve unrelated uncommitted user changes.
+   - Use `codex_run.py worktrees --existing-only` (or `--dirty-only`) to audit lingering worktrees across runs.
    - Keep worktrees on disk until merge and verification pass (or the user explicitly confirms discarding them).
    - Remove worktrees only with `git -C <main_repo> worktree remove [--force] <worktree_path>` followed by `git -C <main_repo> worktree prune` (not `rm -rf`).
 

@@ -24,13 +24,13 @@ Pick the mode that matches the risk level of the change:
      --receipt review \
      --prompt-file /abs/path/to/review_prompt.md
    ```
-   (`--receipt review` binds `schemas/review-receipt.json`, validates the output against the schema, and saves valid JSON to `receipt.json`.)
+   (`--receipt review` binds `schemas/review-receipt.json`, validates the output against the schema, saves valid JSON to `receipt.json`, and runs a zero-token grounding pre-check verifying cited file paths and line bounds.)
 
 ## Exhaustive Finding Verification (Antigravity)
 
-Treat every entry in `receipt.json` (`findings[]`) as a hypothesis, not proof (confirm `receipt_valid=true` first; if false, inspect `receipt_errors` and `report.md`):
+Treat every entry in `receipt.json` (`findings[]`) as a hypothesis, not proof (confirm `receipt_valid=true` and check `grounding_check` / `grounding_warnings` first; if invalid, inspect `receipt_errors` and `report.md`):
 
-1. Open the cited `file` and surrounding context for **every** finding (triaging `critical` → `low` and `high` → `low` confidence) and confirm whether the defect actually exists in the current code.
+1. Inspect any `grounding_warnings` (missing paths or out-of-range `line`/`end_line`) first, then open the cited `file` and surrounding context for **every** finding (triaging `critical` → `low` and `high` → `low` confidence) to confirm whether the defect actually exists in the current code.
 2. Drop false positives or misread lines silently from the user's actionable list (note briefly if all candidate findings turned out to be false positives).
 3. Present verified findings ordered by severity (`critical` → `low`), with concrete file/line references, verified impact, and recommended fix, plus any real `residual_risks`.
 

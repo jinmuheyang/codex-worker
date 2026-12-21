@@ -42,8 +42,8 @@
 ### 场景 D：轻量并行 / 隔离试改（`--worktree` · Tier 1 默认模式）
 - **适用**：同时跑 1–2 个互不干扰的副线，或不想弄脏主工作区。
 - **运行方式**：
-  1. Codex 在 `~/.codex/worktrees/<id>/<repo>` 中隔离修改，**不建额外分支、不自动 commit**，主工作区零污染。
-  2. 完成后 Antigravity 直接检查 worktree 的 `git status` / `git diff` 并向你汇报。
+  1. `codex_run.py` 在 `~/.gemini/codex-worker-worktrees/<run_name>/<repo>` 托管创建隔离的 detached Git worktree（同时支持 `exec` 与 `app-server` 后端，并发零撞车），**不建额外分支、不自动 commit**，主工作区零污染。
+  2. 完成后摘要自动附带 `=== GIT DIFF SUMMARY ===`，Antigravity 直接复核 worktree 的完整 diff 并向你汇报。
   3. 经你确认后，Antigravity 用 `git apply --check` / `git apply --3way` + 拷贝范围内新增文件的方式合回主区并复验。
   4. 确认无误后再用 `git worktree remove` + `git worktree prune` 清理。
 - **话术示例**：
@@ -59,11 +59,11 @@
 - **话术示例**：
   > 「按这份 spec 走 `/codex-worker` 的 Tier 2 多波次模式：授权你在本地新建 `codex/xxx` 集成分支，按依赖分波并行推进并自动合并提交到该分支，最后做一次独立只读 review 并统一修完，停在本地分支等我验收。」
 
-### 场景 F：长任务运行中纠偏 / 中断（`--backend app-server`）
-- **适用**：耗时较长、容易跑偏的非 worktree 重任务，希望中途不用等整轮结束就能直接 `steer` 纠偏（可附带 `--image` 截图）或 `interrupt` 优雅中断。
+### 场景 F：长任务运行中纠偏 / 中断（`--backend app-server`，已支持叠加 `--worktree`）
+- **适用**：耗时较长、容易跑偏的重任务（无论主工作区还是 `--worktree` 隔离区），希望中途不用等整轮结束就能直接 `steer` 纠偏（可附带 `--image` 截图）或 `interrupt` 优雅中断。
 - **机制**：通过 `--backend app-server` 走本地 `codex app-server --stdio`（并建立本地原子控制通道 `run_dir/control/`），运行中随时执行 `status`、`steer` 或 `interrupt`；中断会以退出码 `5` 优雅结束并保留线程与日志以便后续 `resume`。
 - **话术示例**：
-  > 「用 `/codex-worker` 的 `app-server` 后端派 Codex 做这个模块重构；如果中途我想改方向，直接帮我 `steer` 纠偏。」
+  > 「用 `/codex-worker` 的 `app-server` 后端加 `--worktree` 派 Codex 做这个模块重构；如果中途我想改方向，直接帮我 `steer` 纠偏。」
 
 ### 场景 G：会话分叉（`fork`）与多模态截图输入（`--image`）
 - **适用**：
@@ -78,16 +78,17 @@
 
 | 能力项 | 默认行为 | 如何按需开启 / 调整 |
 | :--- | :--- | :--- |
-| **执行后端 (`--backend`)** | `exec`（支持 `start`/`resume`/`fork` 与 `--worktree`） | 长任务需要中途纠偏/中断时传 `--backend app-server`（支持 `status`/`steer`/`interrupt`，不含 `--worktree`） |
-| **结构化输出收据** | 默认自由文本 `report.md` | 传 `--receipt review`、`--receipt task` 或 `--output-schema <schema.json>`，按 JSON Schema 真校验并落盘 `receipt.json`（含 `receipt_valid` / `receipt_errors`） |
-| **CLI 路径** | 自动发现（`--codex-bin` → `CODEX_BIN` → `PATH` → `ChatGPT.app` / `Codex.app` 内置 CLI → Homebrew） | 一般无需指定；脚本已带 `+x`，可直接执行 |
-| **模型 / 配置与图片** | 继承 `~/.codex/config.toml` | 临时覆盖：`--model`、`--effort`、`--profile`、可重复 `-c key=value`；附带图片用可重复 `--image <file>` |
+| **执行后端 (`--backend`)** | `exec`（支持 `start`/`resume`/`fork`） | 长任务需要中途纠偏/中断时传 `--backend app-server`（支持 `status`/`steer`/`interrupt`）；两者均支持 wrapper 托管 `--worktree` |
+| **结构化输出收据与预检** | 默认自由文本 `report.md` | 传 `--receipt review`、`--receipt task` 或 `--output-schema <schema.json>` 按 JSON Schema 校验落盘 `receipt.json`；review 收据还会自动执行 0-token 路径/行号接地预检（输出 `grounding_warnings`） |
+| **自动 Diff 摘要** | 写模式与 `--worktree` 任务自动采集 | 完成摘要自动附带 `=== GIT DIFF SUMMARY ===`（含 `tracked`/`untracked` 数量、`git status --short`、`git diff --stat` 与 `HEAD` 漂移检测） |
+| **CLI 路径与兼容** | 自动发现（`--codex-bin` → `CODEX_BIN` → `PATH` → `ChatGPT.app` / `Codex.app` 内置 CLI → Homebrew） | 纯 Python 标准库（含 Python 3.9/3.10 的 TOML 解析 fallback），脚本已带 `+x` 可直接执行 |
+| **模型 / 配置与图片** | 继承 `~/.codex/config.toml` | 临时覆盖：`--model`、`--effort`、`--profile`、可重复 `-c key=value`；附带图片用可重复 `--image <file>`；确需持久化信任项目内 `.codex` 配置时可显式加 `--trust`（仅 `exec`） |
 | **权限模式 (`--mode`)** | `workspace-write`（仅限工作区写入、免交互审批；派发前检查 `git status` 避开脏文件冲突） | 只读检查用 `read-only`；跨目录/系统级操作需你明确授权后才用 `full-access` |
-| **Worktree 追踪** | `--worktree` 启动前后自动比对 `git worktree list` | 自动把 `worktree_path` 与 `base_head` 写入 `meta.json` 与完成摘要 |
+| **Worktree 托管与审计** | `start`/`fork --worktree` 由 wrapper 统一创建在 `~/.gemini/codex-worker-worktrees/` | 并发路径 100% 确定，启动阶段空失败自动清理；`resume --worktree` 前置拦截；随时用 `worktrees` 审计遗留工作树 |
 | **终端实时监控 (`watch`)** | **默认关闭**（不自动弹 Terminal 窗口） | 派发时说「帮我开终端看进度」（加 `--watch-terminal`），或随时手动执行 `watch`（0 token 消耗） |
-| **等待机制** | 后台异步运行，完成后自动唤醒，**零轮询** | 脚本默认超时 6 小时（`--timeout 21600`）；Antigravity 派发时按任务规模配 `NotificationTimeoutSeconds` 防卡死 |
+| **等待与防卡死机制** | 后台异步运行，完成后自动唤醒，**零轮询** | 总墙钟超时默认 6 小时（`--timeout 21600`）；易挂起任务可加 `--idle-timeout <秒>`，连续静默无新事件时自动中止并保留 `thread_id` 与日志 |
 | **网络防呆** | 启动前结合 `--profile` 与 `-c` 解析真实 provider 端点做 HTTPS preflight；启动阶段连续 3 次重连失败即快速中止 | 极少数场景可用 `--no-preflight` 跳过 |
-| **运行归档与运维** | `~/.gemini/codex-worker-runs/<timestamp>-<job_id>/` | 用 `runs` 查看并发/历史任务清单，用 `prune --days 14 --keep 20` 清理旧归档（自动跳过运行中任务） |
+| **运行归档与运维** | `~/.gemini/codex-worker-runs/<timestamp>-<job_id>/` | `runs` 查看任务清单与标准化 Token 用量，`worktrees` 审计托管工作树，`prune --days 14 --keep 20` 清理旧归档（自动跳过运行中任务） |
 | **汇报风格** | 默认仅汇报改动结果、验收结论与待确认项，隐藏 `thread_id` / `run_dir` / `meta.json` / worktree 路径等底层调度细节 | 如需查看，直接追问或在报错排查时自动展开 |
 
 ---
@@ -101,8 +102,8 @@
    - **解法**：在桌面端切到别的对话（或关闭该窗口），让 Antigravity 重试 `resume` 即可。
 3. **Worktree 必知细节**
    - `--worktree` 永远从当前 Git `HEAD` 分叉，**看不到主工作区未提交的改动**。
-   - 在已有 worktree 里返工时，**不能**再传 `--worktree`（会新建一个新 worktree），而是省略 `--worktree` 并指定 `--cwd <已有 worktree 路径>`。
-   - 清理必须走 `git worktree remove [--force] <path>` + `git worktree prune`，切勿手动 `rm -rf`。
+   - 在已有 worktree 里返工时，**不能**再传 `--worktree`（`codex_run.py` 会直接拦截报错），应省略 `--worktree` 并指定 `--cwd <已有 worktree 路径>`。
+   - 清理前可用 `codex_run.py worktrees --existing-only` 盘点所有遗留工作树，清理必须走 `git worktree remove [--force] <path>` + `git worktree prune`，切勿手动 `rm -rf`。
 
 ---
 
@@ -122,9 +123,10 @@
 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
   --cwd /abs/project/path --receipt review --dry-run
 
-# 4. 查看当前运行中/最近一次任务的紧凑状态，或列出多任务清单
+# 4. 查看当前运行中/最近一次任务的紧凑状态、任务清单（含 Token 用量）或托管 worktree 状态
 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py status
 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py runs --active
+~/.gemini/config/skills/codex-worker/scripts/codex_run.py worktrees --existing-only
 
 # 5. 向正在运行的 --backend app-server 任务注入中途纠偏或优雅中断
 ~/.gemini/config/skills/codex-worker/scripts/codex_run.py steer \
@@ -137,7 +139,7 @@
 
 **退出码速查**：
 - `0`：正常完成
-- `1`：Codex 执行失败或超时
+- `1`：Codex 执行失败、墙钟超时（`timeout`）或静默无事件超时（`idle_timeout`）
 - `2`：参数错误、文件不存在或控制命令前置异常
 - `3`：网络 preflight 未通过，或启动阶段连续重连失败（快速止损）
 - `4`：`locked_by_desktop` — 目标 `thread_id` 正被桌面端占用写锁
