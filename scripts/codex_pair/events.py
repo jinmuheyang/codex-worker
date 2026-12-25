@@ -257,7 +257,7 @@ def format_event_line(obj: dict[str, Any], ts_label: str) -> tuple[str | None, s
 
 
 def run_watch(args: argparse.Namespace) -> int:
-    """Monitor a Codex worker run directory in real time with zero LLM token cost."""
+    """Monitor a Codex run directory in real time with zero LLM token cost."""
     runs_root = Path(args.runs_root).expanduser().resolve()
     run_dir = (
         Path(args.run_dir).expanduser().resolve()

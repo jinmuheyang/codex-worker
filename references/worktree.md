@@ -6,7 +6,7 @@ Reference for `--worktree` tasks and multi-wave dependent subtasks. All Git insp
 
 Every `--worktree` run obeys four rules:
 
-1. **Wrapper-managed fork from `HEAD`**: `codex_run.py --worktree` creates a deterministic detached Git worktree (`~/.gemini/codex-worker-worktrees/<run_name>/<repo>`, configurable via `--worktrees-root`) from Git `HEAD` before launching Codex — works on **both** `exec` and `app-server` backends for `start` and `fork` (preserving subdirectories inside monorepos), with zero path collision under concurrent dispatch. Uncommitted working-tree edits in the main repo remain invisible to it.
+1. **Wrapper-managed fork from `HEAD`**: `codex_run.py --worktree` creates a deterministic detached Git worktree (`~/.gemini/codex-pair-worktrees/<run_name>/<repo>`, configurable via `--worktrees-root`) from Git `HEAD` before launching Codex — works on **both** `exec` and `app-server` backends for `start` and `fork` (preserving subdirectories inside monorepos), with zero path collision under concurrent dispatch. Uncommitted working-tree edits in the main repo remain invisible to it.
 2. **Deterministic tracking & diff summary**: `codex_run.py` records `worktree_path`, `worktree_repo_root`, `base_head`, `worktree_head`, and `diff_summary` (`=== GIT DIFF SUMMARY ===`) automatically in `meta.json` and stdout (and auto-cleans empty unused worktrees on immediate startup failures like `network_error` or `locked_by_desktop`); pair with `--receipt task` and leave changes uncommitted unless explicitly authorized.
 3. **Resume by path, not `--worktree`**: `codex_run.py` rejects `resume --worktree` upfront. To continue inside an existing worktree, pass `--cwd <existing_worktree_path>` **without** `--worktree`.
 4. **Inspect before merge, audit & clean up via Git**:
@@ -48,7 +48,7 @@ For each wave:
 ### 3. Single review pass, consolidated fix & cleanup
 
 1. Run **one fresh `read-only` review** across the full integration branch diff.
-2. Consolidate all valid findings into **a single fresh worker** (or fix directly in Antigravity) rather than resuming multiple stale wave threads; re-verify all checks after fixes land.
+2. Consolidate all valid findings into **a single fresh session** (or fix directly in Antigravity) rather than resuming multiple stale wave threads; re-verify all checks after fixes land.
 3. Clean up all temporary task worktrees with `git worktree remove` + `git worktree prune`.
 
 ### 4. Hard stop boundary

@@ -44,7 +44,7 @@ def _resolve_control_dir(run_dir: Path) -> Path:
             "Launch with `--backend app-server` to enable mid-turn steer/interrupt."
         )
     if not _pid_alive(live.get("wrapper_pid")):
-        raise RuntimeError(f"Worker wrapper process is no longer alive for {run_dir}.")
+        raise RuntimeError(f"Wrapper process is no longer alive for {run_dir}.")
     control_dir = Path(str(live["control_dir"]))
     if not control_dir.is_dir():
         raise RuntimeError(f"Control directory does not exist: {control_dir}")

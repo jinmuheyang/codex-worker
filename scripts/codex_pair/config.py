@@ -344,7 +344,7 @@ def preflight_network_check(
     errors: list[str] = []
     for url in targets:
         host = urllib.parse.urlparse(url).hostname or url
-        req = urllib.request.Request(url, headers={"User-Agent": "codex-worker-preflight/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "codex-pair-preflight/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return True, f"{host} reachable (HTTP {resp.status})"

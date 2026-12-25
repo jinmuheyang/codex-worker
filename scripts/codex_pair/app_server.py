@@ -59,7 +59,7 @@ def send_control_command(control_dir: Path, payload: dict[str, Any], timeout: fl
             req_path.unlink()
     except OSError:
         pass
-    raise TimeoutError(f"Timed out waiting for worker control response in {control_dir}")
+    raise TimeoutError(f"Timed out waiting for control response in {control_dir}")
 
 
 def run_app_server_backend(
@@ -221,7 +221,7 @@ def run_app_server_backend(
                     "id": req_id,
                     "error": {
                         "code": -32601,
-                        "message": f"Non-interactive codex-worker declined server request: {method}",
+                        "message": f"Non-interactive codex-pair declined server request: {method}",
                     },
                 }
             try:
@@ -549,8 +549,8 @@ def run_app_server_backend(
                 "initialize",
                 {
                     "clientInfo": {
-                        "name": "codex-worker",
-                        "title": "Codex Worker",
+                        "name": "codex-pair",
+                        "title": "Codex Pair",
                         "version": "2.1.0",
                     }
                 },

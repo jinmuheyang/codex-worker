@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Zero-polling CLI entrypoint around local OpenAI Codex CLI for Antigravity.
 
-Implementation modules live under `scripts/codex_worker/`:
+Implementation modules live under `scripts/codex_pair/`:
 - `common.py`: constants, atomic I/O, CLI discovery, input validation
 - `config.py`: TOML parsing (Python 3.9+ fallback) and HTTPS preflight
 - `receipts.py`: Draft-07 JSON Schema validation and review grounding pre-checks
@@ -24,7 +24,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from codex_worker.common import (  # noqa: E402
+from codex_pair.common import (  # noqa: E402
     CANDIDATE_CODEX_BINS,
     DEFAULT_BACKEND,
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -44,26 +44,26 @@ from codex_worker.common import (  # noqa: E402
     truncate_utf8_bytes,
     validate_config_overrides,
 )
-from codex_worker.config import (  # noqa: E402
+from codex_pair.config import (  # noqa: E402
     parse_toml_text,
     preflight_network_check,
     resolve_preflight_targets,
 )
-from codex_worker.events import (  # noqa: E402
+from codex_pair.events import (  # noqa: E402
     extract_last_message_from_events,
     extract_thread_id,
     format_event_line,
     run_watch,
 )
-from codex_worker.exec_backend import build_command  # noqa: E402
-from codex_worker.git_ops import (  # noqa: E402
+from codex_pair.exec_backend import build_command  # noqa: E402
+from codex_pair.git_ops import (  # noqa: E402
     collect_git_diff_summary,
     create_managed_worktree,
     detect_created_worktree,
     inspect_tracked_worktrees,
     remove_managed_worktree,
 )
-from codex_worker.ops import (  # noqa: E402
+from codex_pair.ops import (  # noqa: E402
     collect_run_summary,
     run_interrupt,
     run_prune,
@@ -72,13 +72,13 @@ from codex_worker.ops import (  # noqa: E402
     run_steer,
     run_worktrees,
 )
-from codex_worker.receipts import (  # noqa: E402
+from codex_pair.receipts import (  # noqa: E402
     extract_receipt_json,
     ground_review_receipt,
     resolve_output_schema,
     validate_json_schema,
 )
-from codex_worker.runner import run_codex  # noqa: E402
+from codex_pair.runner import run_codex  # noqa: E402
 
 __all__ = [
     "CANDIDATE_CODEX_BINS",
@@ -299,7 +299,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p_watch.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_watch.add_argument(
         "--no-follow",
@@ -318,19 +318,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p_status.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_status.add_argument("--json", action="store_true", help="Output status as JSON.")
 
     p_steer = subparsers.add_parser(
         "steer",
-        help="Inject mid-turn steering instructions into a running --backend app-server worker.",
+        help="Inject mid-turn steering instructions into a running --backend app-server session.",
     )
     p_steer.add_argument("--run-dir", default=None, help="Target run directory (defaults to latest steerable run).")
     p_steer.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_steer.add_argument("--message", default=None, help="Steering instruction text (or '-' for stdin).")
     p_steer.add_argument("--message-file", default=None, help="Path to UTF-8 file containing steering instruction.")
@@ -354,24 +354,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p_interrupt.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
 
-    p_runs = subparsers.add_parser("runs", help="List active and recent codex-worker runs.")
+    p_runs = subparsers.add_parser("runs", help="List active and recent codex-pair runs.")
     p_runs.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_runs.add_argument("--limit", type=int, default=20, help="Maximum runs to display (0 = all; default: 20).")
-    p_runs.add_argument("--active", action="store_true", help="Show only currently running workers.")
+    p_runs.add_argument("--active", action="store_true", help="Show only currently running sessions.")
     p_runs.add_argument("--json", action="store_true", help="Output run list as JSON.")
 
     p_worktrees = subparsers.add_parser("worktrees", help="Audit tracked Git worktrees across runs.")
     p_worktrees.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_worktrees.add_argument(
         "--existing-only",
@@ -389,7 +389,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p_prune.add_argument(
         "--runs-root",
         default=str(DEFAULT_RUNS_ROOT),
-        help=f"Root directory of codex-worker runs (default: {DEFAULT_RUNS_ROOT}).",
+        help=f"Root directory of codex-pair runs (default: {DEFAULT_RUNS_ROOT}).",
     )
     p_prune.add_argument("--days", type=float, default=14.0, help="Remove finished runs older than N days (default: 14).")
     p_prune.add_argument("--keep", type=int, default=20, help="Always keep at least the N newest runs (default: 20).")

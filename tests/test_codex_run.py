@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline stdlib-only unit and integration tests for scripts/codex_run.py and scripts/codex_worker/."""
+"""Offline stdlib-only unit and integration tests for scripts/codex_run.py and scripts/codex_pair/."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ assert _SPEC is not None and _SPEC.loader is not None
 codex_run = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(codex_run)
 
-import codex_worker.config as cw_config  # noqa: E402
+import codex_pair.config as cp_config  # noqa: E402
 
 
 def _write_executable(path: Path, body: str) -> Path:
@@ -155,6 +155,10 @@ class SchemaAndGroundingTests(unittest.TestCase):
 
 
 class CommandBuildAndPreflightTests(unittest.TestCase):
+    def test_default_roots_use_codex_pair_naming(self) -> None:
+        self.assertEqual(codex_run.DEFAULT_RUNS_ROOT.name, "codex-pair-runs")
+        self.assertEqual(codex_run.DEFAULT_WORKTREES_ROOT.name, "codex-pair-worktrees")
+
     def test_build_command_start_resume_fork_trust_and_app_server(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -352,7 +356,7 @@ class CommandBuildAndPreflightTests(unittest.TestCase):
                 'model_provider = "ignored_array_table"',
             ]
         )
-        with mock.patch.object(cw_config, "tomllib", None):
+        with mock.patch.object(cp_config, "tomllib", None):
             parsed = codex_run.parse_toml_text(toml_sample)
             self.assertEqual(parsed["model_provider"], "base")
             self.assertIs(parsed["enabled"], True)

@@ -2,6 +2,8 @@
 
 Reference for independent `read-only` code reviews and adversarial audits. Always run reviews in a **fresh thread** (`start`, isolated from any coding thread) with `--mode read-only --receipt review`.
 
+**Scope**: code diffs, source files, and implementation audits. For open-ended design debates, architecture trade-offs, or doc/rule co-reviews, use [`references/peer.md`](peer.md) instead (without `--receipt review`).
+
 ## Review Modes
 
 Pick the mode that matches the risk level of the change:
@@ -18,7 +20,7 @@ Pick the mode that matches the risk level of the change:
    - Instruction to ground every finding in an exact `file`, `line` (plus optional `end_line` for spans), `confidence` (`high` / `medium` / `low`), and concrete trigger/impact (report an empty `findings` array rather than inventing low-value nitpicks).
 2. Dispatch with structured JSON receipt enforcement:
    ```bash
-   ~/.gemini/config/skills/codex-worker/scripts/codex_run.py start \
+   ~/.gemini/config/skills/codex-pair/scripts/codex_run.py start \
      --cwd /abs/project/path \
      --mode read-only \
      --receipt review \

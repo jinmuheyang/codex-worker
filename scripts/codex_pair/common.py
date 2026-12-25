@@ -18,8 +18,8 @@ DEFAULT_BACKEND = "exec"
 DEFAULT_TIMEOUT_SECONDS = 21600  # 6 hours
 DEFAULT_IDLE_TIMEOUT_SECONDS = 0.0  # 0 = disabled
 DEFAULT_MAX_INLINE_BYTES = 45000
-DEFAULT_RUNS_ROOT = Path.home() / ".gemini" / "codex-worker-runs"
-DEFAULT_WORKTREES_ROOT = Path.home() / ".gemini" / "codex-worker-worktrees"
+DEFAULT_RUNS_ROOT = Path.home() / ".gemini" / "codex-pair-runs"
+DEFAULT_WORKTREES_ROOT = Path.home() / ".gemini" / "codex-pair-worktrees"
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_ENTRYPOINT = Path(__file__).resolve().parent.parent / "codex_run.py"
