@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import importlib.util
 import io
 import json
@@ -27,13 +28,43 @@ assert _SPEC is not None and _SPEC.loader is not None
 codex_run = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(codex_run)
 
+import codex_pair.app_server as cp_app_server  # noqa: E402
+import codex_pair.common as cp_common  # noqa: E402
 import codex_pair.config as cp_config  # noqa: E402
+import codex_pair.exec_backend as cp_exec  # noqa: E402
+import codex_pair.git_ops as cp_git_ops  # noqa: E402
+import codex_pair.receipts as cp_receipts  # noqa: E402
 
 
 def _write_executable(path: Path, body: str) -> Path:
     path.write_text(body, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if sys.platform != "win32":
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
+
+
+def _write_dummy_executable(tmp_dir: Path, stem: str = "fake_codex") -> Path:
+    if sys.platform == "win32":
+        return _write_executable(tmp_dir / f"{stem}.cmd", "@echo off\r\nexit /b 0\r\n")
+    return _write_executable(tmp_dir / f"{stem}.sh", "#!/bin/sh\nexit 0\n")
+
+
+def _write_python_executable(tmp_dir: Path, name: str, script_body: str) -> Path:
+    script_path = tmp_dir / name
+    if sys.platform == "win32":
+        script_path.write_text(script_body.lstrip("\n"), encoding="utf-8")
+        cmd_path = script_path.with_suffix(".cmd")
+        cmd_path.write_text(f'@echo off\r\n"{sys.executable}" "{script_path}" %*\r\n', encoding="utf-8")
+        return cmd_path
+    return _write_executable(script_path, f"#!{sys.executable}\n" + script_body)
+
+
+def _make_win_permission_error(winerror: int, msg: str) -> PermissionError:
+    if sys.platform == "win32":
+        return PermissionError(13, msg, None, winerror)
+    err = PermissionError(13, msg)
+    err.winerror = winerror  # type: ignore[attr-defined]
+    return err
 
 
 def _run_main_captured(argv: list[str]) -> tuple[int, str, str]:
@@ -263,7 +294,7 @@ class CommandBuildAndPreflightTests(unittest.TestCase):
             codex_run.resolve_images(["/nonexistent/path/image.png"])
 
         with tempfile.TemporaryDirectory() as tmp:
-            fake_bin = _write_executable(Path(tmp) / "fake_codex.sh", "#!/bin/sh\nexit 0\n")
+            fake_bin = _write_dummy_executable(Path(tmp), "fake_codex")
 
             # resume --worktree must fail upfront
             code, _, err = _run_main_captured(
@@ -408,10 +439,7 @@ class CommandBuildAndPreflightTests(unittest.TestCase):
 
 class ExecBackendIntegrationTests(unittest.TestCase):
     def _make_fake_exec_codex(self, tmp_path: Path, script_body: str, name: str = "fake_codex.py") -> Path:
-        return _write_executable(
-            tmp_path / name,
-            f"#!{sys.executable}\n" + script_body,
-        )
+        return _write_python_executable(tmp_path, name, script_body)
 
     def test_exec_valid_and_invalid_receipt_and_review_grounding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -787,7 +815,7 @@ with open(out_path, "w", encoding="utf-8") as f:
             self.assertFalse(meta1["worktree_cleaned"])
             self.assertEqual(meta1["base_head"], head_sha)
             self.assertEqual(meta1["worktree_head"], head_sha)
-            self.assertTrue(meta1["effective_cwd"].endswith("/src"))
+            self.assertEqual(Path(meta1["effective_cwd"]).name, "src")
             self.assertIn("=== GIT DIFF SUMMARY ===", out)
             self.assertIn("dirty: True (tracked=1, untracked=1, head_changed=False)", out)
             self.assertTrue(meta1["diff_summary"]["dirty"])
@@ -901,10 +929,10 @@ time.sleep(5)
 
 class AppServerIntegrationTests(unittest.TestCase):
     def _make_fake_app_server(self, tmp_path: Path, mode: str) -> Path:
-        return _write_executable(
-            tmp_path / f"fake_app_server_{mode}.py",
-            f"""#!{sys.executable}
-import json, os, sys
+        return _write_python_executable(
+            tmp_path,
+            f"fake_app_server_{mode}.py",
+            f"""import json, os, sys
 
 mode = {mode!r}
 log_path = os.environ["RPC_LOG"]
@@ -1245,6 +1273,478 @@ class RunsAndPruneTests(unittest.TestCase):
             self.assertFalse(old_dir_1.exists())
             self.assertFalse(old_dir_2.exists())
             self.assertTrue((unrelated_dir / "keep.txt").exists())
+
+
+class WindowsCompatTests(unittest.TestCase):
+    def test_pid_alive_win32_uses_kernel32_and_never_os_kill(self) -> None:
+        class FakeKernel32:
+            def __init__(self, handle: int, get_exit_ok: int, exit_code: int) -> None:
+                self.handle = handle
+                self.get_exit_ok = get_exit_ok
+                self.exit_code = exit_code
+                self.closed_handles: list[int] = []
+                self.open_calls: list[tuple[int, int, int]] = []
+
+                class _Fn:
+                    def __init__(self, impl: Any) -> None:
+                        self._impl = impl
+                        self.argtypes: Any = None
+                        self.restype: Any = None
+
+                    def __call__(self, *args: Any) -> Any:
+                        return self._impl(*args)
+
+                self.OpenProcess = _Fn(self._open)
+                self.GetExitCodeProcess = _Fn(self._get_exit)
+                self.CloseHandle = _Fn(self._close)
+
+            def _open(self, access: int, inherit: int, pid: int) -> int:
+                self.open_calls.append((access, inherit, pid))
+                return self.handle
+
+            def _get_exit(self, handle: int, out_ptr: Any) -> int:
+                assert handle == self.handle
+                out_ptr._obj.value = self.exit_code
+                return self.get_exit_ok
+
+            def _close(self, handle: int) -> int:
+                self.closed_handles.append(handle)
+                return 1
+
+        with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.object(
+            cp_common.os, "kill", side_effect=AssertionError("os.kill must not be called on win32")
+        ):
+            # STILL_ACTIVE -> alive, handle closed
+            k_active = FakeKernel32(handle=42, get_exit_ok=1, exit_code=259)
+            with mock.patch.object(ctypes, "WinDLL", return_value=k_active, create=True), mock.patch.object(
+                ctypes, "get_last_error", return_value=0, create=True
+            ):
+                self.assertTrue(cp_common._pid_alive(1234))
+            self.assertEqual(k_active.open_calls, [(0x1000, 0, 1234)])
+            self.assertEqual(k_active.closed_handles, [42])
+
+            # Exited process -> dead, handle closed
+            k_dead = FakeKernel32(handle=43, get_exit_ok=1, exit_code=0)
+            with mock.patch.object(ctypes, "WinDLL", return_value=k_dead, create=True), mock.patch.object(
+                ctypes, "get_last_error", return_value=0, create=True
+            ):
+                self.assertFalse(cp_common._pid_alive("1234"))
+            self.assertEqual(k_dead.closed_handles, [43])
+
+            # OpenProcess NULL + ERROR_ACCESS_DENIED (5) -> alive
+            k_denied = FakeKernel32(handle=0, get_exit_ok=0, exit_code=0)
+            with mock.patch.object(ctypes, "WinDLL", return_value=k_denied, create=True), mock.patch.object(
+                ctypes, "get_last_error", return_value=5, create=True
+            ):
+                self.assertTrue(cp_common._pid_alive(5678))
+            self.assertEqual(k_denied.closed_handles, [])
+
+            # OpenProcess NULL + ERROR_INVALID_PARAMETER (87) -> dead
+            k_missing = FakeKernel32(handle=0, get_exit_ok=0, exit_code=0)
+            with mock.patch.object(ctypes, "WinDLL", return_value=k_missing, create=True), mock.patch.object(
+                ctypes, "get_last_error", return_value=87, create=True
+            ):
+                self.assertFalse(cp_common._pid_alive(5678))
+
+            # GetExitCodeProcess fails with ERROR_ACCESS_DENIED -> alive, handle still closed
+            k_get_denied = FakeKernel32(handle=99, get_exit_ok=0, exit_code=0)
+            with mock.patch.object(ctypes, "WinDLL", return_value=k_get_denied, create=True), mock.patch.object(
+                ctypes, "get_last_error", return_value=5, create=True
+            ):
+                self.assertTrue(cp_common._pid_alive(5678))
+            self.assertEqual(k_get_denied.closed_handles, [99])
+
+            # Invalid PIDs including bool and uint32 overflow
+            self.assertFalse(cp_common._pid_alive(0))
+            self.assertFalse(cp_common._pid_alive(-10))
+            self.assertFalse(cp_common._pid_alive(True))
+            self.assertFalse(cp_common._pid_alive(0x1_0000_0000))
+
+    def test_popen_kwargs_and_process_group_termination_win32(self) -> None:
+        with mock.patch.object(cp_common.sys, "platform", "darwin"):
+            self.assertEqual(cp_common._popen_process_group_kwargs(), {"start_new_session": True})
+        with mock.patch.object(cp_common.sys, "platform", "win32"):
+            self.assertEqual(cp_common._popen_process_group_kwargs(), {"creationflags": 0x00000200})
+
+        # Ensure backends no longer call os.killpg directly
+        exec_src = Path(cp_exec.__file__).read_text(encoding="utf-8")
+        app_src = Path(cp_app_server.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("os.killpg", exec_src)
+        self.assertNotIn("os.killpg", app_src)
+        self.assertNotIn("SIGKILL", exec_src)
+        self.assertNotIn("SIGKILL", app_src)
+
+        class FakeProc:
+            def __init__(self, pid: int, wait_effects: list[Any], poll_results: list[int | None]) -> None:
+                self.pid = pid
+                self._wait_effects = list(wait_effects)
+                self._poll_results = list(poll_results)
+                self.terminated = False
+                self.killed = False
+
+            def poll(self) -> int | None:
+                if self._poll_results:
+                    return self._poll_results.pop(0)
+                return None
+
+            def wait(self, timeout: float | None = None) -> int:
+                del timeout
+                effect = self._wait_effects.pop(0)
+                if isinstance(effect, BaseException):
+                    raise effect
+                return effect
+
+            def terminate(self) -> None:
+                self.terminated = True
+
+            def kill(self) -> None:
+                self.killed = True
+
+        with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.object(
+            cp_common.signal, "CTRL_BREAK_EVENT", 1, create=True
+        ):
+            # Graceful CTRL_BREAK_EVENT path
+            p1 = FakeProc(pid=111, wait_effects=[0], poll_results=[None])
+            with mock.patch.object(cp_common.os, "kill") as m_kill, mock.patch.object(
+                cp_common.subprocess, "run"
+            ) as m_run:
+                self.assertEqual(cp_common._terminate_process_group(p1, grace_seconds=0.5), 0)  # type: ignore[arg-type]
+                m_kill.assert_called_once_with(111, 1)
+                m_run.assert_not_called()
+            self.assertFalse(p1.terminated)
+            self.assertFalse(p1.killed)
+
+            # CTRL_BREAK_EVENT raises OSError -> terminate() fallback, then timeout -> taskkill + kill fallback
+            p2 = FakeProc(
+                pid=222,
+                wait_effects=[subprocess.TimeoutExpired("cmd", 0.1), 1],
+                poll_results=[None, None, None],
+            )
+            with mock.patch.object(cp_common.os, "kill", side_effect=OSError("no console")), mock.patch.object(
+                cp_common.subprocess, "run"
+            ) as m_run:
+                self.assertEqual(cp_common._terminate_process_group(p2, grace_seconds=0.1), 1)  # type: ignore[arg-type]
+                m_run.assert_called_once_with(
+                    ["taskkill", "/PID", "222", "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            self.assertTrue(p2.terminated)
+            self.assertTrue(p2.killed)
+
+            # Already exited -> no signal sent
+            p3 = FakeProc(pid=333, wait_effects=[], poll_results=[0])
+            with mock.patch.object(cp_common.os, "kill") as m_kill:
+                cp_common._signal_process_group_graceful(p3)  # type: ignore[arg-type]
+                m_kill.assert_not_called()
+
+    def test_write_json_atomic_and_replace_retry_win32(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "live.json"
+            real_replace = os.replace
+            calls: list[tuple[Path, Path]] = []
+
+            def flaky_replace(src: Path, dst: Path) -> None:
+                calls.append((Path(src), Path(dst)))
+                if len(calls) <= 2:
+                    raise _make_win_permission_error(32, "Sharing violation")
+                real_replace(src, dst)
+
+            with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.object(
+                cp_common.os, "replace", side_effect=flaky_replace
+            ), mock.patch.object(cp_common.time, "sleep") as m_sleep:
+                cp_common._write_json_atomic(target, {"ok": True})
+
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(m_sleep.call_count, 2)
+            # Temp filename must be unique rather than static live.json.tmp
+            self.assertNotEqual(calls[0][0].name, "live.json.tmp")
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True})
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+            # Permanent failure cleans up temp file and re-raises after bounded attempts
+            def always_locked(src: Path, dst: Path) -> None:
+                del src, dst
+                raise _make_win_permission_error(5, "Access denied")
+
+            with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.object(
+                cp_common.os, "replace", side_effect=always_locked
+            ), mock.patch.object(cp_common.time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    cp_common._write_json_atomic(target, {"ok": False})
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+            # Non-transient error fails immediately without sleep
+            src = Path(tmp) / "missing.tmp"
+            with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.object(
+                cp_common.time, "sleep"
+            ) as m_sleep:
+                with self.assertRaises(FileNotFoundError):
+                    cp_common._replace_with_retry(src, target)
+                m_sleep.assert_not_called()
+
+            # POSIX does not retry PermissionError
+            with mock.patch.object(cp_common.sys, "platform", "darwin"), mock.patch.object(
+                cp_common.os, "replace", side_effect=PermissionError("denied")
+            ), mock.patch.object(cp_common.time, "sleep") as m_sleep:
+                with self.assertRaises(PermissionError):
+                    cp_common._replace_with_retry(src, target)
+                m_sleep.assert_not_called()
+
+    def test_windows_codex_discovery_and_cmd_quoting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            appdata = root / "AppData" / "Roaming"
+            localappdata = root / "AppData" / "Local"
+            npm_dir = appdata / "npm"
+            npm_dir.mkdir(parents=True)
+            cmd_shim = npm_dir / "codex.cmd"
+            cmd_shim.write_text("@echo off\n", encoding="utf-8")
+            txt_file = npm_dir / "notes.txt"
+            txt_file.write_text("not exe", encoding="utf-8")
+            nested_exe = (
+                npm_dir
+                / "node_modules"
+                / "@openai"
+                / "codex"
+                / "node_modules"
+                / "@openai"
+                / "codex-win32-x64"
+                / "vendor"
+                / "x86_64-pc-windows-msvc"
+                / "codex"
+                / "codex.exe"
+            )
+            nested_exe.parent.mkdir(parents=True)
+            nested_exe.write_bytes(b"mz")
+            custom_cmd = root / "custom" / "codex.cmd"
+            custom_cmd.parent.mkdir(parents=True)
+            custom_cmd.write_text("@echo off\n", encoding="utf-8")
+            sibling_exe = custom_cmd.with_suffix(".exe")
+            sibling_exe.write_bytes(b"mz")
+
+            env_patch = {
+                "APPDATA": str(appdata),
+                "LOCALAPPDATA": str(localappdata),
+                "USERPROFILE": str(root),
+                "ProgramFiles": str(root / "ProgramFiles"),
+                "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+                "COMSPEC": r"C:\Windows\System32\cmd.exe",
+            }
+            with mock.patch.object(cp_common.sys, "platform", "win32"), mock.patch.dict(
+                os.environ, env_patch, clear=False
+            ), mock.patch.object(cp_common.platform, "machine", return_value="AMD64"):
+                self.assertTrue(cp_common._is_executable_file(cmd_shim))
+                self.assertTrue(cp_common._is_executable_file(nested_exe))
+                self.assertFalse(cp_common._is_executable_file(txt_file))
+
+                # Unwraps npm codex.cmd returned by shutil.which("codex")
+                with mock.patch.object(
+                    cp_common.shutil, "which", side_effect=lambda name: None if name == "codex.exe" else str(cmd_shim)
+                ):
+                    self.assertEqual(cp_common.find_codex_bin(), str(nested_exe))
+
+                # Candidate scan finds %APPDATA%\npm\codex.cmd and unwraps to native vendor exe
+                with mock.patch.object(cp_common.shutil, "which", return_value=None):
+                    self.assertEqual(cp_common.find_codex_bin(), str(nested_exe))
+
+                # Candidate scan prefers newest Windows Codex Desktop %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe
+                desktop_old = localappdata / "OpenAI" / "Codex" / "bin" / "1111aaaa" / "codex.exe"
+                desktop_new = localappdata / "OpenAI" / "Codex" / "bin" / "2222bbbb" / "codex.exe"
+                desktop_old.parent.mkdir(parents=True)
+                desktop_new.parent.mkdir(parents=True)
+                desktop_old.write_bytes(b"mz")
+                desktop_new.write_bytes(b"mz")
+                os.utime(desktop_old, (1_700_000_000, 1_700_000_000))
+                os.utime(desktop_new, (1_800_000_000, 1_800_000_000))
+                with mock.patch.object(cp_common.shutil, "which", return_value=None):
+                    self.assertEqual(cp_common.find_codex_bin(), str(desktop_new))
+
+                # Prefers shutil.which("codex.exe") when available
+                with mock.patch.object(
+                    cp_common.shutil, "which", side_effect=lambda name: str(sibling_exe) if name == "codex.exe" else str(cmd_shim)
+                ):
+                    self.assertEqual(cp_common.find_codex_bin(), str(sibling_exe))
+
+                # Explicit --codex-bin keeps user-provided wrapper script verbatim
+                self.assertEqual(cp_common.find_codex_bin(str(custom_cmd)), str(custom_cmd))
+
+                # Native .exe commands stay as list; .cmd commands are safely wrapped
+                exe_cmd = [str(nested_exe), "exec", "-c", 'approval_policy="never"', "-"]
+                self.assertEqual(cp_common._prepare_popen_command(exe_cmd), exe_cmd)
+
+                shim_cmd = [
+                    r"C:\Users\My Name\npm\codex.cmd",
+                    "exec",
+                    "-C",
+                    r"C:\My Repo (v1)",
+                    "-c",
+                    'approval_policy="never"',
+                    "-c",
+                    'note="a & b^c"',
+                    "-",
+                ]
+                wrapped = cp_common._prepare_popen_command(shim_cmd)
+                self.assertIsInstance(wrapped, str)
+                assert isinstance(wrapped, str)
+                self.assertTrue(wrapped.startswith('"C:\\Windows\\System32\\cmd.exe" /d /s /c "'))
+                self.assertIn('"C:\\Users\\My Name\\npm\\codex.cmd"', wrapped)
+                self.assertIn('"C:\\My Repo (v1)"', wrapped)
+                self.assertIn('approval_policy=\\"never\\"', wrapped)
+                self.assertIn('^^^&', wrapped)
+                self.assertIn('^^^^', wrapped)
+
+                # Newlines and quotes in cmd[0] are rejected for .cmd/.bat shims
+                with self.assertRaises(ValueError):
+                    cp_common._prepare_popen_command([str(cmd_shim), "exec", "line1\nline2"])
+                with self.assertRaises(ValueError):
+                    cp_common._prepare_popen_command([r'C:\bad"path\codex.cmd', "exec"])
+
+                # Display formatting uses list2cmdline on win32
+                self.assertEqual(
+                    cp_common._format_command_for_display(exe_cmd),
+                    subprocess.list2cmdline(exe_cmd),
+                )
+
+    def test_receipts_git_paths_use_posix_slashes_and_preserve_dotfiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            _init_git_repo(repo)
+            (repo / ".env.sample").write_text("KEY=1\n", encoding="utf-8")
+            (repo / "src" / "old.py").write_text("old = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add dotfile and old"], cwd=repo, check=True, capture_output=True)
+            (repo / ".env.sample").unlink()
+            (repo / "src" / "old.py").unlink()
+
+            # Backslashes and leading .\ are normalized; dotfiles are preserved
+            self.assertTrue(cp_receipts._git_exists_at_head(repo, r".\src\old.py"))
+            self.assertTrue(cp_receipts._git_exists_at_head(repo, r".\.env.sample"))
+            self.assertTrue(cp_receipts._git_exists_at_head(repo, ".env.sample"))
+
+            # Verify exact argument passed to git cat-file when invoked from a subdirectory
+            seen_cmds: list[list[str]] = []
+            real_run = subprocess.run
+
+            def spy_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(cmd, list) and "cat-file" in cmd:
+                    seen_cmds.append(cmd)
+                return real_run(cmd, *args, **kwargs)
+
+            with mock.patch.object(cp_receipts.subprocess, "run", side_effect=spy_run):
+                res = cp_receipts.ground_review_receipt(
+                    {"findings": [{"id": "F-1", "file": "old.py", "line": 1}]},
+                    repo / "src",
+                )
+            assert res is not None
+            self.assertTrue(res["passed"])
+            self.assertEqual(res["deleted_in_tree"], 1)
+            self.assertTrue(seen_cmds)
+            self.assertEqual(seen_cmds[0][-1], "HEAD:src/old.py")
+
+    def test_git_ops_path_normalization_win32(self) -> None:
+        with mock.patch.object(cp_git_ops.sys, "platform", "win32"), mock.patch.object(
+            Path, "resolve", autospec=True, side_effect=lambda self: self
+        ):
+            k1 = cp_git_ops._normalize_path_key("C:/Users/Dev/worktree/")
+            k2 = cp_git_ops._normalize_path_key(r"c:\users\dev\worktree")
+            self.assertEqual(k1, k2)
+
+            pre = {"C:/Repo": {"path": "C:/Repo", "head": "aaa", "branch": "refs/heads/main"}}
+            post = {
+                "c:\\repo\\": {"path": "C:/Repo", "head": "aaa", "branch": "refs/heads/main"},
+                "c:\\wt\\a": {"path": r"C:\WT\A", "head": "bbb", "branch": ""},
+                "c:\\wt\\b": {"path": r"C:\WT\B", "head": "bbb", "branch": ""},
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                events = Path(tmp) / "events.jsonl"
+                # JSON-escaped backslashes (`C:\\WT\\B`) must still match normalized paths
+                events.write_text(json.dumps({"cwd": r"C:\WT\B"}) + "\n", encoding="utf-8")
+                wt, head, cands = cp_git_ops.detect_created_worktree(pre, post, Path("C:/Repo"), events, "")
+            self.assertEqual(wt, r"C:\WT\B")
+            self.assertEqual(head, "bbb")
+            self.assertEqual(set(cands), {r"C:\WT\A", r"C:\WT\B"})
+
+        # inspect_tracked_worktrees deduplicates and matches registered worktrees across slash/case variants
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp) / "runs"
+            r1 = runs_root / "20261225-100000-aaaa1111"
+            r2 = runs_root / "20261225-100001-bbbb2222"
+            r1.mkdir(parents=True)
+            r2.mkdir(parents=True)
+            (r1 / "meta.json").write_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "worktree_managed": True,
+                        "worktree_repo_root": str(Path(tmp)),
+                        "worktree_path": "C:/WT/Demo",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (r2 / "meta.json").write_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "worktree_managed": True,
+                        "worktree_repo_root": str(Path(tmp)),
+                        "worktree_path": r"c:\wt\demo" + "\\",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(cp_git_ops.sys, "platform", "win32"), mock.patch.object(
+                Path, "resolve", autospec=True, side_effect=lambda self: self
+            ), mock.patch.object(
+                cp_git_ops,
+                "list_git_worktrees",
+                return_value={
+                    cp_git_ops._normalize_path_key("C:/WT/Demo"): {
+                        "path": "C:/WT/Demo",
+                        "head": "abc",
+                        "branch": "",
+                    }
+                },
+            ):
+                entries = cp_git_ops.inspect_tracked_worktrees(runs_root)
+            self.assertEqual(len(entries), 1)
+            self.assertTrue(entries[0]["registered"])
+
+    def test_configure_stdio_utf8_reconfigures_only_on_win32(self) -> None:
+        class FakeStream:
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+
+            def reconfigure(self, **kwargs: Any) -> None:
+                self.calls.append(kwargs)
+
+        s_in, s_out, s_err = FakeStream(), FakeStream(), FakeStream()
+        with mock.patch.object(codex_run.sys, "platform", "darwin"), mock.patch.object(
+            codex_run.sys, "stdin", s_in
+        ), mock.patch.object(codex_run.sys, "stdout", s_out), mock.patch.object(codex_run.sys, "stderr", s_err):
+            codex_run._configure_stdio_utf8()
+        self.assertEqual(s_out.calls, [])
+
+        with mock.patch.object(codex_run.sys, "platform", "win32"), mock.patch.object(
+            codex_run.sys, "stdin", s_in
+        ), mock.patch.object(codex_run.sys, "stdout", s_out), mock.patch.object(codex_run.sys, "stderr", s_err):
+            codex_run._configure_stdio_utf8()
+        for stream in (s_in, s_out, s_err):
+            self.assertEqual(stream.calls, [{"encoding": "utf-8", "errors": "replace"}])
+
+    def test_dry_run_load_prompt_does_not_block_on_non_tty_stdin(self) -> None:
+        class BlockingStdin:
+            def isatty(self) -> bool:
+                return False
+
+            def read(self) -> str:
+                raise AssertionError("dry-run without --prompt/- must not block reading stdin")
+
+        with mock.patch.object(cp_common.sys, "stdin", BlockingStdin()):
+            self.assertEqual(cp_common.load_prompt(None, None, allow_empty_dry_run=True), "<dry-run>")
 
 
 if __name__ == "__main__":

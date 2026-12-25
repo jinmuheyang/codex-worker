@@ -1,6 +1,6 @@
 # Worktree & Multi-Wave Orchestration
 
-Reference for `--worktree` tasks and multi-wave dependent subtasks. All Git inspection, merging, committing, and cleanup stay in Antigravity.
+Reference for `--worktree` tasks and multi-wave dependent subtasks. All Git inspection, merging, committing, and cleanup stay in Antigravity. (On Windows, invoke via `python <skill_dir>/scripts/codex_run.py ...` instead of relying on `+x` shebang.)
 
 ## Worktree Guardrails
 

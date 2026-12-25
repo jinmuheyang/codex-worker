@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -163,7 +164,10 @@ def validate_json_schema(instance: Any, schema: dict[str, Any], path: str = "$")
 
 def _git_exists_at_head(repo_root: Path, rel_path: str) -> bool:
     """Return True if a path existed in Git HEAD (e.g., deleted in working tree)."""
-    normalized = rel_path.lstrip("./")
+    normalized = rel_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
     if not normalized:
         return False
     try:
@@ -184,6 +188,8 @@ def _git_toplevel(cwd: Path) -> Path | None:
             ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -229,7 +235,7 @@ def ground_review_receipt(receipt: Any, cwd: Path) -> dict[str, Any] | None:
             candidates.append(raw_p)
         else:
             candidates.append(cwd_resolved / raw_p)
-            if repo_root is not None and repo_root != cwd_resolved:
+            if repo_root is not None and os.path.normcase(str(repo_root)) != os.path.normcase(str(cwd_resolved)):
                 candidates.append(repo_root / raw_p)
 
         for cand in candidates:
@@ -239,12 +245,12 @@ def ground_review_receipt(receipt: Any, cwd: Path) -> dict[str, Any] | None:
 
         if target_path is None:
             if repo_root is not None and not raw_p.is_absolute():
-                rel_for_git = raw_file
-                if cwd_resolved != repo_root:
+                rel_for_git = raw_file.replace("\\", "/")
+                if os.path.normcase(str(cwd_resolved)) != os.path.normcase(str(repo_root)):
                     try:
-                        rel_for_git = str((cwd_resolved / raw_p).relative_to(repo_root))
+                        rel_for_git = (cwd_resolved / raw_p).relative_to(repo_root).as_posix()
                     except ValueError:
-                        rel_for_git = raw_file
+                        rel_for_git = raw_file.replace("\\", "/")
                 if _git_exists_at_head(repo_root, rel_for_git) or _git_exists_at_head(repo_root, raw_file):
                     deleted_in_tree += 1
                     continue

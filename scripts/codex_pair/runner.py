@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import shlex
 import sys
 import time
 import uuid
@@ -16,6 +15,7 @@ from .app_server import run_app_server_backend
 from .common import (
     DEFAULT_RUNS_ROOT,
     DEFAULT_WORKTREES_ROOT,
+    _format_command_for_display,
     _write_json_atomic,
     find_codex_bin,
     load_prompt,
@@ -137,7 +137,7 @@ def run_codex(args: argparse.Namespace) -> int:
             print(f"output_schema: {schema_path}")
         print(f"preflight: {'disabled' if args.no_preflight else 'enabled'}")
         print(f"watch_terminal: {'enabled (Terminal.app)' if args.watch_terminal else 'disabled'}")
-        print(f"command: {shlex.join(cmd)}")
+        print(f"command: {_format_command_for_display(cmd)}")
         return 0
 
     if not args.no_preflight:
@@ -206,7 +206,7 @@ def run_codex(args: argparse.Namespace) -> int:
         images=images,
         config_overrides=config_overrides,
     )
-    display_cmd = shlex.join(cmd)
+    display_cmd = _format_command_for_display(cmd)
     start_time = time.monotonic()
 
     if args.backend == "app-server":

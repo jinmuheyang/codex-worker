@@ -25,6 +25,7 @@ Start a **fresh thread** in `--mode read-only` without `--receipt` (leaving outp
   --prompt-file /abs/path/to/peer_prompt.md
 ```
 
+- On Windows, invoke via `python <skill_dir>/scripts/codex_run.py ...` instead of relying on `+x` shebang.
 - Omit `--skip-git-repo-check` when `--cwd` is already inside a Git repository.
 - Keep default thread persistence so a `resume` rebuttal round remains available if needed; add `--ephemeral` only for quick one-shot questions that will never need follow-up.
 

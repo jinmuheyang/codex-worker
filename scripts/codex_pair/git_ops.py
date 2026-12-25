@@ -2,11 +2,33 @@
 
 from __future__ import annotations
 
+import ntpath
+import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from .common import _is_run_dir, _pid_alive, _read_json_safe, _run_sort_key
+
+
+def _normalize_path_key(path: str | Path) -> str:
+    """Return a platform-normalized comparison key for filesystem paths."""
+    raw = str(path)
+    try:
+        resolved = str(Path(raw).resolve())
+    except OSError:
+        resolved = raw
+    if sys.platform == "win32":
+        return ntpath.normcase(ntpath.normpath(resolved))
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def _normalize_match_text(text: str) -> str:
+    # Collapse JSON-escaped backslashes (e.g. `C:\\dir\\wt`) and mixed slashes uniformly.
+    unified = re.sub(r"[\\/]+", "/", text)
+    return unified.lower() if sys.platform == "win32" else unified
 
 
 def git_repo_root(cwd: Path) -> Path | None:
@@ -15,6 +37,8 @@ def git_repo_root(cwd: Path) -> Path | None:
             ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -32,6 +56,8 @@ def git_rev_parse_head(cwd: Path) -> str | None:
             ["git", "-C", str(cwd), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -44,12 +70,14 @@ def git_rev_parse_head(cwd: Path) -> str | None:
 
 
 def list_git_worktrees(cwd: Path) -> dict[str, dict[str, str]]:
-    """Parse `git worktree list --porcelain` into {resolved_path: {path, head, branch}}."""
+    """Parse `git worktree list --porcelain` into {normalized_path_key: {path, head, branch}}."""
     try:
         res = subprocess.run(
             ["git", "-C", str(cwd), "worktree", "list", "--porcelain"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -68,7 +96,8 @@ def list_git_worktrees(cwd: Path) -> dict[str, dict[str, str]]:
                 norm = str(Path(raw_path).resolve())
             except OSError:
                 norm = raw_path
-            worktrees[norm] = {
+            key = _normalize_path_key(norm)
+            worktrees[key] = {
                 "path": norm,
                 "head": current.get("head", ""),
                 "branch": current.get("branch", ""),
@@ -120,6 +149,8 @@ def create_managed_worktree(
         ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(wt_path), base_head],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
         check=False,
     )
@@ -152,8 +183,24 @@ def remove_managed_worktree(repo_root: str | Path, worktree_path: str | Path, *,
     if force:
         cmd.append("--force")
     cmd.append(str(wt))
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-    subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True, text=True, timeout=15, check=False)
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "prune"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
     # Remove empty parent run_name directory under worktrees_root if empty
     try:
         if wt.parent.is_dir() and not any(wt.parent.iterdir()):
@@ -171,10 +218,16 @@ def detect_created_worktree(
     report_text: str,
 ) -> tuple[str | None, str | None, list[str]]:
     """Identify a Git worktree created externally by diffing `git worktree list`."""
-    new_paths = [p for p in post_worktrees if p not in pre_worktrees]
-    if len(new_paths) == 1:
-        wt = new_paths[0]
-        return wt, post_worktrees[wt].get("head") or None, new_paths
+    pre_keys = {_normalize_path_key(k) for k in pre_worktrees}
+    new_entries = [
+        (info.get("path") or k, info)
+        for k, info in post_worktrees.items()
+        if _normalize_path_key(k) not in pre_keys
+    ]
+    new_paths = [p for p, _ in new_entries]
+    if len(new_entries) == 1:
+        wt, info = new_entries[0]
+        return wt, info.get("head") or None, new_paths
 
     events_text = ""
     if events_path.exists():
@@ -182,20 +235,25 @@ def detect_created_worktree(
             events_text = events_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             events_text = ""
-    haystack = events_text + "\n" + (report_text or "")
+    haystack_norm = _normalize_match_text(events_text + "\n" + (report_text or ""))
 
-    if len(new_paths) > 1:
-        matched = [p for p in new_paths if p in haystack]
+    if len(new_entries) > 1:
+        matched = [(p, info) for p, info in new_entries if _normalize_match_text(p) in haystack_norm]
         if len(matched) == 1:
-            wt = matched[0]
-            return wt, post_worktrees[wt].get("head") or None, new_paths
+            wt, info = matched[0]
+            return wt, info.get("head") or None, new_paths
         return None, None, new_paths
 
-    resolved_cwd = str(cwd.resolve())
-    existing_others = [p for p in post_worktrees if p != resolved_cwd and p in haystack]
+    resolved_cwd_key = _normalize_path_key(cwd)
+    existing_others = [
+        (info.get("path") or k, info)
+        for k, info in post_worktrees.items()
+        if _normalize_path_key(k) != resolved_cwd_key
+        and _normalize_match_text(info.get("path") or k) in haystack_norm
+    ]
     if len(existing_others) == 1:
-        wt = existing_others[0]
-        return wt, post_worktrees[wt].get("head") or None, existing_others
+        wt, info = existing_others[0]
+        return wt, info.get("head") or None, [p for p, _ in existing_others]
     return None, None, []
 
 
@@ -216,6 +274,8 @@ def collect_git_diff_summary(
             ["git", "-C", str(target_dir), "status", "--short", "--untracked-files=normal"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -234,6 +294,8 @@ def collect_git_diff_summary(
             ["git", "-C", str(target_dir), "diff", "--stat"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -243,6 +305,8 @@ def collect_git_diff_summary(
             ["git", "-C", str(target_dir), "diff", "--cached", "--stat"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -260,6 +324,8 @@ def collect_git_diff_summary(
                 ["git", "-C", str(target_dir), "diff", "--stat", f"{base_head}..{current_head}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=15,
                 check=False,
             )
@@ -300,9 +366,10 @@ def inspect_tracked_worktrees(runs_root: Path) -> list[dict[str, Any]]:
         wt_path_str = (meta or {}).get("worktree_path") or live.get("worktree_path")
         if not isinstance(wt_path_str, str) or not wt_path_str.strip():
             continue
-        if wt_path_str in seen_paths:
+        wt_key = _normalize_path_key(wt_path_str)
+        if wt_key in seen_paths:
             continue
-        seen_paths.add(wt_path_str)
+        seen_paths.add(wt_key)
 
         wt_path = Path(wt_path_str)
         exists = wt_path.is_dir()
@@ -316,10 +383,11 @@ def inspect_tracked_worktrees(runs_root: Path) -> list[dict[str, Any]]:
 
         registered = False
         if isinstance(repo_root_str, str) and Path(repo_root_str).is_dir():
-            if repo_root_str not in repo_wt_cache:
-                repo_wt_cache[repo_root_str] = list_git_worktrees(Path(repo_root_str))
-            norm_wt = str(wt_path.resolve()) if exists else wt_path_str
-            registered = norm_wt in repo_wt_cache[repo_root_str]
+            repo_key = _normalize_path_key(repo_root_str)
+            if repo_key not in repo_wt_cache:
+                repo_wt_cache[repo_key] = list_git_worktrees(Path(repo_root_str))
+            norm_wt_key = _normalize_path_key(wt_path) if exists else wt_key
+            registered = norm_wt_key in repo_wt_cache[repo_key]
 
         running = meta is None and _pid_alive(live.get("wrapper_pid"))
         base_head = (meta or {}).get("base_head") or live.get("base_head")

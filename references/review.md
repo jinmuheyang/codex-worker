@@ -26,7 +26,7 @@ Pick the mode that matches the risk level of the change:
      --receipt review \
      --prompt-file /abs/path/to/review_prompt.md
    ```
-   (`--receipt review` binds `schemas/review-receipt.json`, validates the output against the schema, saves valid JSON to `receipt.json`, and runs a zero-token grounding pre-check verifying cited file paths and line bounds.)
+   (`--receipt review` binds `schemas/review-receipt.json`, validates the output against the schema, saves valid JSON to `receipt.json`, and runs a zero-token grounding pre-check verifying cited file paths and line bounds. On Windows, invoke via `python <skill_dir>/scripts/codex_run.py ...` instead of relying on `+x` shebang.)
 
 ## Exhaustive Finding Verification (Antigravity)
 

@@ -398,7 +398,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _configure_stdio_utf8() -> None:
+    """Prevent UnicodeEncodeError/UnicodeDecodeError on legacy Windows pipe codepages (e.g. cp936/cp1252)."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str]) -> int:
+    _configure_stdio_utf8()
     try:
         args = parse_args(argv)
         if args.action == "watch":

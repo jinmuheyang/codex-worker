@@ -56,7 +56,7 @@ Write the task prompt to `<Artifact Directory Path>/scratch/<task>_prompt.md` us
 
 ### 3. Dispatch asynchronously
 
-Run [codex_run.py](./scripts/codex_run.py) (`~/.gemini/config/skills/codex-pair/scripts/codex_run.py`) directly (executable `+x`) via `run_command` with `BypassSandbox: true` (required for OpenAI API access and `~/.codex` auth; obtain user confirmation first). Always pass `--cwd <project_or_common_dir>` so Codex loads the relevant `AGENTS.md`, `README.md`, and config.
+Run [codex_run.py](./scripts/codex_run.py) (`~/.gemini/config/skills/codex-pair/scripts/codex_run.py`, or `python <skill_dir>/scripts/codex_run.py` on Windows rather than relying on `+x` shebang) via `run_command` with `BypassSandbox: true` (required for OpenAI API access and `~/.codex` auth; obtain user confirmation first). Always pass `--cwd <project_or_common_dir>` so Codex loads the relevant `AGENTS.md`, `README.md`, and config.
 
 ```bash
 # Start a fresh thread

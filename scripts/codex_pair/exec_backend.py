@@ -6,7 +6,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -14,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from .common import (
+    _popen_process_group_kwargs,
+    _prepare_popen_command,
     _terminate_process_group,
     _write_json_atomic,
     tail_text,
@@ -176,12 +177,12 @@ def run_exec_backend(
 
     with stderr_path.open("wb") as stderr_f:
         proc = subprocess.Popen(
-            cmd,
+            _prepare_popen_command(cmd),
             cwd=str(cwd),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_f,
-            start_new_session=True,
+            **_popen_process_group_kwargs(),
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -253,10 +254,7 @@ def run_exec_backend(
                                 startup_reconnect_errors += 1
                                 if startup_reconnect_errors >= 3 and not state["network_aborted"]:
                                     state["network_aborted"] = True
-                                    try:
-                                        os.killpg(proc.pid, signal.SIGTERM)
-                                    except ProcessLookupError:
-                                        pass
+                                    _terminate_process_group(proc, grace_seconds=2.0)
 
         reader = threading.Thread(target=consume_stdout, daemon=True)
         reader.start()
